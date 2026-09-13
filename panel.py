@@ -147,22 +147,54 @@ class CommandSequence:
 	def __init__(self, fdt: Fdt2, node: int, cmd: str) -> None:
 
 		try:
-			self.state = CommandSequence.State(fdt.getprop(node, f'qcom,mdss-dsi-{cmd}-command-state').as_str())
+			if cmd == 'peak_gamma':
+				self.state = CommandSequence.State(fdt.getprop(node, f'mi,mdss-dsi-peak-gamma-command-state').as_str())
+			else:
+				self.state = CommandSequence.State(fdt.getprop(node, f'qcom,mdss-dsi-{cmd}-command-state').as_str())
 		except:
 			if cmd == 'on':
 				self.state = CommandSequence.State(fdt.getprop(node, f'qcom,mdss-dsi-loading-effect-1-command-state').as_str())
 			elif cmd == 'off':
 				self.state = CommandSequence.State(fdt.getprop(node, f'qcom,mdss-dsi-loading-effect-off-command-state').as_str())
+			# elif cmd == 'timing-switch-compensation':
+			# 	self.state = CommandSequence.State(fdt.getprop(node, f'qcom,mdss-dsi-timing-switch-compensation-command-state').as_str())
+			elif cmd == 'peak_gamma':
+				try:
+					self.state = CommandSequence.State(fdt.getprop(node, f'mi,mdss-dsi-peak-gamma-command-state').as_str())
+				except:
+					print("this is not Xiaomi MI panel")
+					return
 
 
 
 
 		self.seq = []
 
-		prop = fdt.getprop_or_none(node, f'qcom,mdss-dsi-{cmd}-command')
+		if cmd == 'peak_gamma':
+			prop = fdt.getprop_or_none(node, f'mi,mdss-dsi-peak-gamma-command')
+		elif cmd == 'peak_gamma_update':
+			prop = fdt.getprop_or_none(node, f'mi,mdss-dsi-peak-gamma-command-update')
+		else:
+			prop = fdt.getprop_or_none(node, f'qcom,mdss-dsi-{cmd}-command')
+
 		if prop is None:
 			print(f'Warning: qcom,mdss-dsi-{cmd}-command does not exist')
 			return  # No commands
+
+		if cmd == 'peak_gamma_update':
+			data = list(prop)
+
+			if len(data) % 3 != 0:
+				raise ValueError(
+					f'Invalid peak_gamma_update length: {len(data)}'
+				)
+
+			for i in range(0, len(data), 3):
+				reg = data[i]
+				offset = data[i + 1]
+				value = data[i + 2]
+
+			return
 
 		if cmd == 'off':
 			prop_effect = fdt.getprop_or_none(node, f'qcom,mdss-dsi-loading-effect-off-command')
@@ -185,6 +217,10 @@ class CommandSequence:
 			on = fdt.getprop_or_none(node, 'lge,display-on-cmds')
 			if on:
 				itr = itertools.chain(itr, on)
+
+			qon = fdt.getprop_or_none(node, 'qcom,cmd-on-commands')
+			if qon:
+				itr = itertools.chain(itr, qon)
 
 		for dtype in itr:
 			last, vc, ack, wait = next(itr), next(itr), next(itr), next(itr)
@@ -258,12 +294,20 @@ class Panel:
 
 		backlight = fdt.getprop_or_none(node, 'qcom,mdss-dsi-bl-pmic-control-type')
 		self.backlight = BacklightControl(backlight.as_str()) if backlight else None
-		self.max_brightness = fdt.getprop_uint32(node, 'qcom,mdss-dsi-bl-max-level', None)
+		self.max_brightness = fdt.getprop_uint32(node, 'qcom,mdss-dsi-bl-max-level', 255)
 		if self.backlight == BacklightControl.DCS and self.max_brightness is None:
 			print("WARNING: DCS backlight without maximum brightness, ignoring...")
 			self.backlight = None
 
-		self.brightness = fdt.getprop_uint32(node, 'oplus,dsi-brightness-default-level', self.max_brightness)
+
+		for bl in ['qcom,mdss-brightness-init-level', 'oplus,dsi-brightness-default-level']:
+			self.brightness = fdt.getprop_uint32(node, bl, None)
+
+			if self.brightness:
+				break
+
+		if not self.brightness:
+			self.brightness = self.max_brightness * 15 // 100
 
 		self.lanes = 0
 		while fdt.getprop_or_none(node, f'qcom,mdss-dsi-lane-{self.lanes}-state') is not None:
@@ -300,7 +344,10 @@ class Panel:
 		self.cmds = {
 			'timing-switch': CommandSequence(fdt, mode_node, 'timing-switch'),
 			'on': CommandSequence(fdt, mode_node, 'on'),
-			'off': CommandSequence(fdt, mode_node, 'off')
+			'off': CommandSequence(fdt, mode_node, 'off'),
+			'timing-switch-compensation': CommandSequence(fdt, mode_node, 'timing-switch-compensation'),
+			# 'peak_gamma': CommandSequence(fdt, mode_node, 'peak_gamma'),
+			# 'peak_gamma_update': CommandSequence(fdt, mode_node, 'peak_gamma_update')
 		}
 
 		# If all commands are sent in LPM, add flag globally
@@ -348,13 +395,46 @@ class Panel:
 		if self.compression_mode == CompressionMode.DSC:
 			self.dsc_slice_height = fdt.getprop(mode_node, 'qcom,mdss-dsc-slice-height').as_uint32()
 			self.dsc_slice_width = fdt.getprop(mode_node, 'qcom,mdss-dsc-slice-width').as_uint32()
+			self.dsc_slice_count = self.h.px // self.dsc_slice_width
 			self.dsc_slice_per_pkt = fdt.getprop(mode_node, 'qcom,mdss-dsc-slice-per-pkt').as_uint32()
+			if self.dsc_slice_per_pkt == self.dsc_slice_count:
+				self.flags.append('MIPI_DSI_MODE_DSC_ALL_SLICES_IN_PKT')
 			self.dsc_bit_per_component = fdt.getprop(mode_node, 'qcom,mdss-dsc-bit-per-component').as_uint32()
 			self.dsc_bit_per_pixel = fdt.getprop(mode_node, 'qcom,mdss-dsc-bit-per-pixel').as_uint32()
 			self.dsc_block_prediction = fdt.getprop_or_none(mode_node, 'qcom,mdss-dsc-block-prediction-enable') is not None
 
 			self.dsc_version = fdt.getprop_uint32(mode_node, 'qcom,mdss-dsc-version', default=0x11)
+			self.dsc_scr_chroma = fdt.getprop_uint32(mode_node, 'qcom,src-chroma-format', default=0)
+
 			self.dsc_scr_version = fdt.getprop_uint32(mode_node, 'qcom,mdss-dsc-scr-version', default=0)
+
+			if (self.dsc_version & 0xf) == 1:
+				if dsc_scr_version == 1:
+					self.dsc_first_line_bpg_offset = 15
+				else:
+					self.dsc_first_line_bpg_offset = 12
+
+			elif self.dsc_version == 0x12:
+				if self.dsc_slice_height < 8:
+					self.dsc_first_line_bpg_offset = 2 * (self.dsc_slice_height - 1);
+				elif self.dsc_slice_height < 20:
+					self.dsc_first_line_bpg_offset = 12
+				elif self.dsc_slice_height < 30:
+					self.dsc_first_line_bpg_offset = 13
+				elif self.dsc_slice_height < 42:
+					self.dsc_first_line_bpg_offset = 14
+				else:
+					self.dsc_first_line_bpg_offset = 15
+
+			if self.dsc_scr_chroma == 0x1:
+				uncompressed_bpg_rate = 3 * self.dsc_bit_per_pixel * 4
+			elif self.dsc_scr_chroma == 0x2:
+				uncompressed_bpg_rate = 3 * self.dsc_bit_per_pixel
+			else:
+				uncompressed_bpg_rate = (3 * self.dsc_bit_per_pixel + 2) * 3
+
+			if self.dsc_first_line_bpg_offset >= uncompressed_bpg_rate - (3 * self.dsc_bit_per_pixel):
+				self.dsc_first_line_bpg_offset = uncompressed_bpg_rate - (3 * self.dsc_bit_per_pixel)
 
 		if self.bpp == 24 or self.bpp == 30 and self.compression_mode == CompressionMode.DSC:
 			self.format = 'MIPI_DSI_FMT_RGB888'
@@ -394,11 +474,11 @@ class Panel:
 
 		# --- 3. overlay (__fixups__) ---
 		try:
-			fixups_off = fdt.path_offset("/__fixups__")
+			fixups_off = fdt.path_offset("/__symbols__")
 		except:
 			return
 
-		for symbol in ["mdss_dsi0", "mdss_dsi1"]:
+		for symbol in ["dsi_panel_AA601_P_7_A0020_dsc_cmd"]:
 			try:
 				prop = fdt.getprop(fixups_off, symbol)
 			except:

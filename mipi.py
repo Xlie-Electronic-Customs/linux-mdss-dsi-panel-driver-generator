@@ -157,6 +157,7 @@ class DCSCommand(Enum):
 			expected_args = " or ".join(str(i) for i in dcs.nargs)
 			print(f"WARNING: DCS command {dcs.name} with incorrect argument count "
 				  f"(expected: {expected_args}, is: {len(payload) - 1}). Consider using --dumb-dcs")
+			print(dcs)
 			return None
 
 		try:

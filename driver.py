@@ -100,7 +100,7 @@ def msleep(m: int) -> str:
 		# Downstream uses usleep_range(m * 1000, m * 1000) but that doesn't quite sound great
 		# Sleep for up to 1ms longer for now
 		u = m * 1000
-		return f"usleep_range({u}, {u + 1000})"
+		return f"usleep_range({u}, {u + 100})"
 
 
 # msleep(< 20) will possibly sleep up to 20ms
@@ -122,8 +122,7 @@ def generate_reset(p: Panel, options: Options) -> str:
 
 	s = f'\nstatic void {p.short_id}_reset(struct {p.short_id} *ctx)\n{{\n'
 	for state, sleep in p.reset_seq:
-		# Invert reset sequence if GPIO is active low
-		if options.gpios["reset"] & GpioFlag.ACTIVE_LOW:
+		if options.gpios["reset"] & GpioFlag.ACTIVE_HIGH:
 			state = int(not bool(state))
 		s += f'\tgpiod_set_value_cansleep(ctx->reset_gpio, {state});\n'
 		if sleep:
@@ -142,11 +141,14 @@ static int {p.short_id}_{cmd_name}(struct {p.short_id} *ctx)
 	struct mipi_dsi_multi_context dsi_ctx = {{ .dsi = ctx->dsi }};
 '''
 
-	if p.cmds['on'].state != p.cmds['off'].state:
-		if cmd.state == CommandSequence.State.LP_MODE:
-			s += '\n\tctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;\n'
-		elif cmd.state == CommandSequence.State.HS_MODE:
-			s += '\n\tctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;\n'
+	try:
+		if p.cmds['on'].state != p.cmds['off'].state:
+			if cmd.state == CommandSequence.State.LP_MODE:
+				s += '\n\tctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;\n'
+			elif cmd.state == CommandSequence.State.HS_MODE:
+				s += '\n\tctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;\n'
+	except:
+		s += '\n\tctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;\n'
 
 	block = True
 	for c in cmd.seq:
@@ -244,7 +246,7 @@ static int {p.short_id}_prepare(struct drm_panel *panel)
 		return ret;
 	}}
 '''
-	s += f'{generate_dsi_commands(p, options, 'timing-switch')}'
+	# s += f'{generate_dsi_commands(p, options, 'timing-switch')}'
 
 	if p.compression_mode == CompressionMode.DSC:
 		s += '''
@@ -482,7 +484,10 @@ static int {p.short_id}_probe(struct mipi_dsi_device *dsi)
 	ctx->dsc.dsc_version_major = {(p.dsc_version >> 4) & 0xf};
 	ctx->dsc.dsc_version_minor = {p.dsc_version & 0xf};
 
-	/* TODO: Pass slice_per_pkt = {p.dsc_slice_per_pkt} */
+'''
+		if p.dsc_slice_count != p.dsc_slice_per_pkt:
+			s += f'/* TODO: Pass slice_per_pkt = {p.dsc_slice_per_pkt} */'
+		s += f'''
 	ctx->dsc.slice_height = {p.dsc_slice_height};
 	ctx->dsc.slice_width = {p.dsc_slice_width};
 	/*
@@ -490,13 +495,22 @@ static int {p.short_id}_probe(struct mipi_dsi_device *dsi)
 	 * it is passed back to drm_panel (in prepare?)
 	 */
 	WARN_ON({p.h.px} % ctx->dsc.slice_width);
-	ctx->dsc.slice_count = {p.h.px} / ctx->dsc.slice_width;
+	ctx->dsc.slice_count = {p.dsc_slice_count};
 	ctx->dsc.bits_per_component = {p.dsc_bit_per_component};
 	ctx->dsc.bits_per_pixel = {p.dsc_bit_per_pixel} << 4; /* 4 fractional bits */
 	ctx->dsc.block_pred_enable = {"true" if p.dsc_block_prediction else "false"};
+
+	ctx->dsc.first_line_bpg_offset = {p.dsc_first_line_bpg_offset};
+	ctx->dsc.nsl_bpg_offset = (2048 * (DIV_ROUND_UP(ctx->dsc.second_line_bpg_offset,
+				(ctx->dsc.slice_height - 1))));
 '''
+	if p.dsc_scr_chroma == 0x1:
+		s += '	ctx->dsc.native_422 = 1;'
+	elif p.dsc_scr_chroma == 0x2:
+		s += '	ctx->dsc.native_420 = 1;'
 
 	s += '''
+
 	ret = mipi_dsi_attach(dsi);
 	if (ret < 0) {
 		drm_panel_remove(&ctx->panel);
@@ -529,9 +543,6 @@ def generate_driver(p: Panel, options: Options) -> None:
 		# If it sets the GPIO to 1 (high), we assume that reset is active low.
 
 		flag = GpioFlag.ACTIVE_HIGH
-		last_val, _ = p.reset_seq[-1]
-		if last_val == 1:
-			flag = GpioFlag.ACTIVE_LOW
 
 		options.gpios["reset"] = flag
 	if options.backlight_gpio:
@@ -572,6 +583,7 @@ def generate_driver(p: Panel, options: Options) -> None:
 }}
 {generate_reset(p, options)}
 {generate_commands(p, options, 'on')}
+{generate_commands(p, options, 'timing-switch-compensation')}
 {generate_commands(p, options, 'off')}
 {generate_prepare(p, options)}
 {generate_unprepare(p, options)}
