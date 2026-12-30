@@ -153,7 +153,7 @@ class CommandSequence:
 				self.state = CommandSequence.State(fdt.getprop(node, f'qcom,mdss-dsi-{cmd}-command-state').as_str())
 		except:
 			if cmd == 'on':
-				self.state = CommandSequence.State(fdt.getprop(node, f'qcom,mdss-dsi-loading-effect-1-command-state').as_str())
+				self.state = CommandSequence.State(fdt.getprop(node, f'qcom,mdss-dsi-loading-effect-2-command-state').as_str())
 			elif cmd == 'off':
 				self.state = CommandSequence.State(fdt.getprop(node, f'qcom,mdss-dsi-loading-effect-off-command-state').as_str())
 			# elif cmd == 'timing-switch-compensation':
@@ -409,7 +409,7 @@ class Panel:
 			self.dsc_scr_version = fdt.getprop_uint32(mode_node, 'qcom,mdss-dsc-scr-version', default=0)
 
 			if (self.dsc_version & 0xf) == 1:
-				if dsc_scr_version == 1:
+				if self.dsc_scr_version == 1:
 					self.dsc_first_line_bpg_offset = 15
 				else:
 					self.dsc_first_line_bpg_offset = 12
@@ -474,11 +474,11 @@ class Panel:
 
 		# --- 3. overlay (__fixups__) ---
 		try:
-			fixups_off = fdt.path_offset("/__symbols__")
+			fixups_off = fdt.path_offset("/__fixups__")
 		except:
 			return
 
-		for symbol in ["dsi_panel_AA601_P_7_A0020_dsc_cmd"]:
+		for symbol in ["mdss_dsi0", "mdss_dsi1"]:
 			try:
 				prop = fdt.getprop(fixups_off, symbol)
 			except:
